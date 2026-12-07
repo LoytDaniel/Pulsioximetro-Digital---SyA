@@ -9,11 +9,11 @@
              1             0         apagado   luz ambiente
              1             1         IR        IR
 
-  2. Lee el ADC varias veces por segundo (LECTURAS_POR_SEGUNDO).
+  2. Lee el ADC externo (ADS1115.h) varias veces por segundo.
   3. Calcula pulso y SpO2 (procesamiento.h).
 
   Con SIMULAR = true no hay que conectar nada: usa un dedo inventado
-  (simulador.h). Cuando esté el circuito, se pone en false y se llena leerADC().
+  (simulador.h). Cuando esté el circuito, se pone en false.
 
   QUÉ ABRIR: Serial Plotter o Monitor Serie a 115200 baudios. Escribir:
      p = ver la señal filtrada     e = ver pulso y SpO2 en texto
@@ -21,6 +21,7 @@
   En la ESP32-C3 Super Mini hay que activar Herramientas > USB CDC On Boot.
 */
 #include "soc/gpio_reg.h"
+#include "ADS1115.h"
 #include "procesamiento.h"
 #include "simulador.h"
 
@@ -32,16 +33,30 @@ const int  LECTURAS_POR_SEGUNDO = 100;   // veces por segundo que se lee el ADC
 #if CONFIG_IDF_TARGET_ESP32C3            // ESP32-C3 Super Mini
 const int PIN_BIT_DERECHO   = 4;
 const int PIN_BIT_IZQUIERDO = 5;
-#else                                    // ESP32 clásica (D1 mini, DevKit)
+const int PIN_SDA = 6;
+const int PIN_SCL = 7;
+#else                                    // ESP32 clásica: ahí 6 y 7 son de la memoria
 const int PIN_BIT_DERECHO   = 25;
 const int PIN_BIT_IZQUIERDO = 26;
+const int PIN_SDA = 21;
+const int PIN_SCL = 22;
 #endif
+
+// Qué señal va en cada entrada del ADS1115 (confirmar con el circuito).
+const Mux CANAL_AC_ROJO = Mux::SINGLE_0;
+const Mux CANAL_AC_IR   = Mux::SINGLE_1;
+const Mux CANAL_DC_ROJO = Mux::SINGLE_2;
+const Mux CANAL_DC_IR   = Mux::SINGLE_3;
+const int ADS_GANANCIA  = 1;             // posición en la tabla PGA: 1 = de -4.096 a +4.096 V
+const int ADS_VELOCIDAD = 7;             // posición en la tabla DR: 7 = 860 conversiones/s
 // ============================================================
 
 static_assert(CICLOS_POR_SEGUNDO % LECTURAS_POR_SEGUNDO == 0,
               "CICLOS_POR_SEGUNDO tiene que ser múltiplo de LECTURAS_POR_SEGUNDO");
 static_assert(1000000 % (4 * CICLOS_POR_SEGUNDO) == 0,
               "Cada estado tiene que durar un número entero de microsegundos");
+static_assert(LECTURAS_POR_SEGUNDO <= 150,
+              "A 860/s el ADS1115 tarda ~1.3 ms por entrada: 4 entradas no dan para más de ~150 veces/s");
 const uint32_t CICLOS_POR_LECTURA = CICLOS_POR_SEGUNDO / LECTURAS_POR_SEGUNDO;
 const uint32_t BIT_DERECHO = 1UL << PIN_BIT_DERECHO;
 const uint32_t BIT_IZQUIERDO = 1UL << PIN_BIT_IZQUIERDO;
@@ -50,6 +65,7 @@ hw_timer_t *reloj;
 volatile uint8_t estado = 0;             // 0, 1, 2, 3, 0, ...
 volatile uint32_t ciclos = 0;            // ciclos completos desde que arrancó
 
+ADS1115 ads(ADS_GANANCIA, 0x48);
 Procesador procesador;
 SimuladorDedo simulador;
 char modo = 'p';
@@ -67,16 +83,21 @@ void ARDUINO_ISR_ATTR alSonarElReloj() {
   if (e == 0) ciclos = ciclos + 1;
 }
 
-// Llena "l" con los cuatro voltajes y devuelve true si pudo leer.
+float leerVoltios(Mux canal) {
+  return ads.rawToVoltage(ads.read(ADS_VELOCIDAD, canal));
+}
+
+// Llena "l" con los cuatro voltajes.
 bool leerADC(Lectura &l) {
   if (SIMULAR) {
     l = simulador.siguiente();
     return true;
   }
-  // >>> AQUÍ VA LA LECTURA DEL ADC EXTERNO <<<
-  // l.acRojo = ...;  l.acIr = ...;  l.dcRojo = ...;  l.dcIr = ...;   (en voltios)
-  // return true;
-  return false;
+  l.acRojo = leerVoltios(CANAL_AC_ROJO);
+  l.acIr   = leerVoltios(CANAL_AC_IR);
+  l.dcRojo = leerVoltios(CANAL_DC_ROJO);
+  l.dcIr   = leerVoltios(CANAL_DC_IR);
+  return true;
 }
 
 void mostrar(bool latidoNuevo) {
@@ -95,6 +116,12 @@ void setup() {
   pinMode(PIN_BIT_DERECHO, OUTPUT);
   pinMode(PIN_BIT_IZQUIERDO, OUTPUT);
   REG_WRITE(GPIO_OUT_W1TC_REG, BIT_DERECHO | BIT_IZQUIERDO);   // empieza en 00
+
+  if (!SIMULAR) {
+    Wire.begin(PIN_SDA, PIN_SCL, 400000);
+    Wire.beginTransmission(0x48);                               // ¿hay alguien en 0x48?
+    if (Wire.endTransmission() != 0) Serial.println("No encuentro el ADS1115 en 0x48");
+  }
 
   procesador.iniciar(LECTURAS_POR_SEGUNDO);
   simulador.iniciar(LECTURAS_POR_SEGUNDO);

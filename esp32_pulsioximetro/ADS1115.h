@@ -94,10 +94,10 @@ class ADS1115 {
             uint16_t config = static_cast<uint16_t>(canal) | 
                         PGA[gain] | DR[rate] |MODE | 
                         COMP_QUE |OS_SINGLE; 
-            if (!writeRegister(_REGISTER_CONFIG, config)) return 0;
+            if (!writeRegister(REGISTER_CONFIG, config)) return 0;
 
             while (!(readRegister(REGISTER_CONFIG) & OS_NOTBUSY)) delayMicroseconds(100);
-            return (int16_t)readRegister(_REGISTER_CONVERT);
+            return (int16_t)readRegister(REGISTER_CONVERT);
         }
 
         float rawToVoltage(int16_t raw) {
