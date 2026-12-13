@@ -8,7 +8,7 @@
      pantalla_pulso.h   dibuja la onda y los números en la OLED
      simulador.h        un dedo inventado, para probar sin circuito
 
-  Aquí solo se juntan: cada 10 ms se leen los 4 voltajes del ADC, se le pasan
+  Aquí solo se juntan: cada 10 ms se leen los 2 voltajes del ADC, se le pasan
   al procesamiento y se muestra el resultado.
 
   Con SIMULAR = true no hay que conectar nada. Cuando esté el circuito, false.
@@ -41,10 +41,10 @@ const int PIN_SCL = 22;
 #endif
 
 // Qué señal va en cada entrada del ADS1115 (confirmar con el circuito).
-const Mux CANAL_AC_ROJO = Mux::SINGLE_0;
-const Mux CANAL_AC_IR   = Mux::SINGLE_1;
-const Mux CANAL_DC_ROJO = Mux::SINGLE_2;
-const Mux CANAL_DC_IR   = Mux::SINGLE_3;
+// Son las señales completas (DC + AC): separarlas se hace en procesamiento.h.
+const Mux CANAL_ROJO = Mux::SINGLE_0;
+const Mux CANAL_IR   = Mux::SINGLE_1;
+const int MEDIDAS_POR_LECTURA = 2;       // se mide 2 veces cada entrada y se promedia
 const int ADS_GANANCIA  = 1;             // posición en la tabla PGA: 1 = de -4.096 a +4.096 V
 const int ADS_VELOCIDAD = 7;             // posición en la tabla DR: 7 = 860 conversiones/s
 // ============================================================
@@ -52,7 +52,7 @@ const int ADS_VELOCIDAD = 7;             // posición en la tabla DR: 7 = 860 co
 static_assert(RELOJ_HZ % (PASOS * VUELTAS_POR_SEGUNDO) == 0,
               "Con esas VUELTAS_POR_SEGUNDO el paso no da exacto: usar por ejemplo 100, 200, 400 u 800");
 static_assert(1000 % LECTURAS_POR_SEGUNDO == 0 && LECTURAS_POR_SEGUNDO <= 100,
-              "Usar 50 o 100: leer las 4 entradas del ADS1115 tarda unos 5.5 ms");
+              "Usar 50 o 100: las 4 medidas del ADS1115 tardan unos 5.5 ms");
 
 const uint32_t MS_ENTRE_LECTURAS = 1000 / LECTURAS_POR_SEGUNDO;   // 10 ms
 
@@ -67,18 +67,21 @@ Adafruit_SSD1306 oled(PANT_ANCHO, PANT_ALTO, &Wire, -1, 400000, 400000);
 PantallaPulso pantalla(oled);
 bool hayPantalla = false;
 
+// Mide una entrada. El promedio baja el ruido, porque el latido es muy pequeño.
 float leerVoltios(Mux canal) {
-  return ads.rawToVoltage(ads.read(ADS_VELOCIDAD, canal));
+  float suma = 0;
+  for (int i = 0; i < MEDIDAS_POR_LECTURA; i++) {
+    suma += ads.rawToVoltage(ads.read(ADS_VELOCIDAD, canal));
+  }
+  return suma / MEDIDAS_POR_LECTURA;
 }
 
-// Entrega los cuatro voltajes.
+// Entrega los dos voltajes.
 Lectura leerADC() {
   if (SIMULAR) return simulador.siguiente();
   Lectura l;
-  l.acRojo = leerVoltios(CANAL_AC_ROJO);
-  l.acIr   = leerVoltios(CANAL_AC_IR);
-  l.dcRojo = leerVoltios(CANAL_DC_ROJO);
-  l.dcIr   = leerVoltios(CANAL_DC_IR);
+  l.rojo = leerVoltios(CANAL_ROJO);
+  l.ir   = leerVoltios(CANAL_IR);
   return l;
 }
 

@@ -17,7 +17,7 @@ ESP32 (8 pasos) -> LEDs -> dedo -> OPT101 -> S/H y restador -> demux -> filtros
 | `esp32_pulsioximetro.ino` | Junta todo: cada 10 ms lee, calcula y muestra | `loop()` |
 | `secuencia_leds.h` | Los 8 pasos: LEDs, S/H y demux | `TABLA` y `pasarAlSiguientePaso()` |
 | `ADS1115.h` | Librería del ADC externo (I2C) | `read()` y `rawToVoltage()` |
-| `procesamiento.h` | De los 4 voltajes a pulso y SpO₂ | `agregar()` y `marcarLatido()` |
+| `procesamiento.h` | De los 2 voltajes (rojo e IR) a pulso y SpO₂ | `agregar()` y `marcarLatido()` |
 | `pantalla_pulso.h` | Librería de la pantalla: la onda, el pulso y la SpO₂ | `dibujar()` y `actualizar()` |
 | `simulador.h` | Un dedo inventado para probar sin circuito | `siguiente()` |
 
@@ -34,7 +34,7 @@ Placa: "Nologo ESP32C3 Super Mini" o "ESP32C3 Dev Module", con Herramientas > **
 
 ## Conexiones
 
-Los pines son una propuesta: se cambian en `PINES`, al principio del `.ino`.
+Los pines son una propuesta: se cambian en `PINES`, al principio del `.ino`. La tabla es para la ESP32-C3 Super Mini. En una ESP32 clásica (la grande) el programa usa otros: LED rojo 25, LED IR 26, S/H 27, canal del demux 18, INH 19, SDA 21 y SCL 22.
 
 | ESP32-C3 | Va a | Qué significa |
 |---|---|---|
@@ -54,10 +54,16 @@ Entradas del ADS1115 (dirección 0x48, rango ±4.096 V):
 
 | Entrada | Señal |
 |---|---|
-| A0 | AC rojo (el latido, amplificado) |
-| A1 | AC IR |
-| A2 | DC rojo (el nivel de luz) |
-| A3 | DC IR |
+| A0 | Rojo completo: nivel de luz (DC) con el latido (AC) encima |
+| A1 | IR completo: DC con AC |
+| A2 y A3 | Sin usar |
+
+El AC y el DC se separan en el programa, no en el circuito. Para que funcione:
+
+- Entre el demux y el ADC **no puede haber un pasa altas ni un offset**: cambian el DC, y sin el DC no hay SpO₂. Un pasa bajas sí se puede, igual en los dos canales.
+- En cada salida del demux (rojo e IR) va **un condensador a tierra** (10 nF en la guía de diseño, igual en los dos). El demux conecta cada señal solo 1/8 del tiempo, y el condensador sostiene el voltaje mientras el ADC lo mide. Sin él, la medida no sirve.
+- Si se amplifica, se amplifica la señal completa, sin pasar del voltaje con que se alimenta el ADS1115.
+- Conviene que el DC quede alto (entre 1 y 2 V) sin saturar el OPT101: el latido es cerca del 1 o 2 % del DC, y mientras más grande, mejor se mide.
 
 ## La secuencia de 8 pasos
 
@@ -79,12 +85,12 @@ Entradas del ADS1115 (dirección 0x48, rango ±4.096 V):
 
 ## De los voltajes al resultado
 
-1. Se leen las 4 entradas del ADC 100 veces por segundo.
-2. El AC se filtra entre 0.5 y 5 Hz: solo queda lo que puede ser un latido.
+1. Se leen rojo e IR 100 veces por segundo. Cada uno se mide 2 veces y se promedia.
+2. Se separan: un filtro de 0.5 a 5 Hz deja solo el latido (AC) y un promedio lento deja solo el nivel de luz (DC).
 3. Un latido se marca donde la señal IR cae más rápido. Es cuando entra la sangre y pasa menos luz.
 4. Pulso = 60 / segundos entre latidos.
 5. R = (AC rojo / DC rojo) / (AC IR / DC IR), y SpO₂ = 110 − 25 × R.
-6. Se usan los últimos 5 latidos, para que uno malo no cambie el resultado. Si en 3 s no hay pulso, la pantalla muestra `--` y una línea recta.
+6. Se usan los últimos 5 latidos, para que uno malo no cambie el resultado. Si la luz cambia más del 20 % de golpe (se puso o se quitó el dedo) o pasan 3 s sin pulso, se empieza de cero y la pantalla muestra `--` y una línea recta.
 
 ### De dónde salen los números
 
@@ -92,9 +98,11 @@ Entradas del ADS1115 (dirección 0x48, rango ±4.096 V):
 |---|---|---|
 | Fórmula de la SpO₂ | 110 − 25 × R | Guía de diseño del grupo. Coincide con la nota AN4327 de Freescale: R = 1 es 85 % y R = 0.4 es 100 % |
 | Filtro del AC | 0.5 a 5 Hz | Guía de diseño del grupo. Son dos filtros Butterworth de segundo orden: un pasa altas y un pasa bajas |
+| Por qué filtros y no solo restar el promedio | | Restar un promedio (DC = promedio, AC = señal − DC) también sirve, y el DC se calcula así. Para el AC, en la simulación el filtro de segundo orden tuvo menos de la mitad del error en SpO₂, porque quita mejor la deriva de la respiración |
 | Promedio | 5 latidos | AN4327 también promedia las últimas 5 medidas |
 | Umbral del latido | 65 % de la caída más fuerte | Elegido y probado con la señal simulada. Hay que revisarlo con señales reales |
-| Amplitud mínima | 0.01 V | Valor de arranque. Hay que revisarlo con el circuito |
+| Amplitud mínima | 3 mV | Valor de arranque. Hay que revisarlo con el circuito |
+| Cambio de luz | 20 % | Elegido: un latido cambia la luz mucho menos que eso |
 
 ## La pantalla y el ADC en los mismos cables
 
@@ -111,15 +119,24 @@ Mandar una imagen completa por I2C ocupa los cables unos 25 ms, pero el ADC se l
 | Secuencia a simple vista | `VUELTAS_POR_SEGUNDO = 1` | Cada paso dura 1/8 de segundo. Solo si la corriente de los LEDs es segura de forma continua (unos 20 mA) |
 | Con el circuito | `SIMULAR = false` | La medida del dedo |
 
+## Cómo calibrar con el oxímetro comercial
+
+1. Poner `SIMULAR = false`, subir el programa y escribir `e` en el monitor (115200).
+2. Poner el oxímetro comercial en un dedo y el prototipo en otro de la misma mano. Quedarse quieto hasta que los dos se estabilicen.
+3. Anotar unas 10 veces la R del prototipo y la SpO₂ del comercial, y sacar el promedio de cada una.
+4. Calcular `SPO2_A = SpO₂ comercial + 25 × R` y cambiarlo en `procesamiento.h`. Ejemplo: con 98 % y R = 0.56, A = 98 + 14 = 112.
+
+Así solo se ajusta A. Para ajustar también B harían falta medidas con SpO₂ bajas, y eso no se debe provocar: B se deja en 25. El pulso no se calibra, solo se compara.
+
 ## Qué se ha comprobado y qué falta
 
-Comprobado en el computador, con la placa, el ADC y la pantalla simulados: los 8 pasos y su orden, pulsos de 40 a 180 lpm (error menor que 2 lpm), SpO₂ de 85 a 100 %, y que dibujar la pantalla no atrasa las lecturas. Compila para la ESP32-C3 Super Mini.
+Comprobado en el computador, con la placa, el ADC y la pantalla simulados: los 8 pasos y su orden, pulsos de 40 a 180 lpm (error menor que 2 lpm), SpO₂ de 85 a 100 % (error de hasta 1.5 % con un latido IR del 2 % del DC; con uno del 1 % llega a 3 %, y con 0.5 % a 6 %), y que dibujar la pantalla no atrasa las lecturas. Compila para la ESP32-C3 Super Mini.
 
 Falta:
 
 - Probarlo en la placa y con el circuito.
 - Confirmar los pines y qué señal va en cada entrada del ADC.
-- Si la ganancia del AC rojo y la del AC IR no son iguales, ponerlas en `GANANCIA_AC_ROJO` y `GANANCIA_AC_IR` (en `procesamiento.h`).
-- Calibrar `SPO2_A` y `SPO2_B` (en `procesamiento.h`) con el oxímetro comercial.
+- Revisar `AMPLITUD_MINIMA` (en `procesamiento.h`) con señales reales.
+- Calibrar `SPO2_A` (en `procesamiento.h`) con el oxímetro comercial.
 
 Es un prototipo académico, no un equipo médico.

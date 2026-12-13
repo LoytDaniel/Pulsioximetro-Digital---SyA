@@ -1,7 +1,8 @@
 /*
   simulador.h : un dedo inventado, para probar sin circuito
   ----------------------------------------------------------
-  Entrega lo mismo que entregaría el ADC: AC rojo, AC IR, DC rojo y DC IR.
+  Entrega lo mismo que entregaría el ADC: rojo e IR completos, o sea el nivel de
+  luz (DC) con el latido (AC) encima.
   Se le puede cambiar el pulso (bpm) y la razón R. Con R = 0.5 el SpO2
   esperado es 110 - 25 x 0.5 = 97.5 %.
   Trae una deriva lenta (0.2 Hz) y ruido, como una señal de verdad.
@@ -15,10 +16,9 @@ struct SimuladorDedo {
   float bpm = 75;
   float R = 0.5f;
   bool  dedo = true;
-  float ruido = 0.005f;      // V, en el canal AC
-  float deriva = 0.05f;      // V, en el canal AC
+  float ruido = 0.001f;      // V
+  float deriva = 0.01f;      // V
   float dcRojo = 1.2f, dcIr = 1.5f;
-  float ganancia = 30;       // la del canal AC del circuito, igual en rojo e IR
   float latidoIr = 0.02f;    // el latido cambia la luz IR un 2 %
 
   void iniciar(float muestrasPorSegundo) {
@@ -56,14 +56,11 @@ struct SimuladorDedo {
     Lectura l;
     if (dedo) {
       // Más sangre = menos luz: por eso el signo menos.
-      l.acIr   = -ganancia * latidoIr * dcIr * v + deriva * cy + azar();
-      l.acRojo = -ganancia * latidoIr * R * dcRojo * v + deriva * cy + azar();
-      l.dcIr = dcIr;
-      l.dcRojo = dcRojo;
+      l.ir   = dcIr   * (1 - latidoIr * v)     + deriva * cy + azar();
+      l.rojo = dcRojo * (1 - latidoIr * R * v) + deriva * cy + azar();
     } else {
-      l.acIr = azar();
-      l.acRojo = azar();
-      l.dcIr = l.dcRojo = 2.9f;                  // sin dedo llega toda la luz
+      l.ir   = 2.9f + azar();                    // sin dedo llega toda la luz
+      l.rojo = 2.9f + azar();
     }
     return l;
   }
