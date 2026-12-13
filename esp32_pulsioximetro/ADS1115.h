@@ -9,7 +9,7 @@
 #pragma once
 #include <Arduino.h>
 #include <Wire.h>
-#include <cstdint>
+#include <stdint.h>
 
 const uint8_t REGISTER_CONVERT = 0x00;
 const uint8_t REGISTER_CONFIG = 0x01;

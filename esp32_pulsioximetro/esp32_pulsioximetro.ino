@@ -94,7 +94,8 @@ void setup() {
   Serial.begin(115200);
 
   if (!SIMULAR) {
-    Wire.begin(PIN_SDA, PIN_SCL, 400000);
+    Wire.begin(PIN_SDA, PIN_SCL);
+    Wire.setClock(400000);
     Wire.beginTransmission(0x48);                 // ¿hay alguien en 0x48?
     if (Wire.endTransmission() != 0) Serial.println("No encuentro el ADS1115 en 0x48");
   }
