@@ -1,6 +1,6 @@
 #include <Wire.h>
-#include "ADS1115.h"
-#include "pantalla_pulso.h"
+#include "../esp32_pulsioximetro/ADS1115.h"
+#include "../esp32_pulsioximetro/pantalla_pulso.h"
 
 #if CONFIG_IDF_TARGET_ESP32C3
 const int PIN_SDA = 6;

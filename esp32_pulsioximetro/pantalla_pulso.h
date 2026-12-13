@@ -43,6 +43,13 @@
       pantalla.mostrar(spo2, bpm, hayPulso);
     }
 
+  Si el ADC va en los mismos cables I2C, usar actualizar() en vez de
+  mostrar(): mostrar() ocupa los cables unos 25 ms seguidos y se atrasan las
+  lecturas. actualizar() manda la imagen en 16 franjas, una por lectura.
+
+      pantalla.agregarMuestra(valorOnda);
+      pantalla.actualizar(spo2, bpm, hayPulso);   // una vez por lectura
+
   - valorOnda : la señal del pulso YA FILTRADA (la que sube con cada
                 latido, por ejemplo ac_ir).
   - spo2, bpm : los valores calculados.
@@ -53,6 +60,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 
@@ -61,6 +69,7 @@
 // Pantalla de 128 x 64 píxeles
 constexpr int PANT_ANCHO = 128;
 constexpr int PANT_ALTO  = 64;
+constexpr uint8_t DIRECCION_PANTALLA = 0x3C;   // solo si va por I2C
 
 // Zona de la onda: filas 0 a 25, y una línea separadora en la fila 27
 constexpr int ONDA_ALTO = 26;
@@ -101,8 +110,46 @@ class PantallaPulso {
     _pos = (_pos + 1) % PANT_ANCHO;        // y avanza (al llegar al final vuelve a 0)
   }
 
-  // Dibuja todo y lo envía a la pantalla.
+  // Dibuja todo y lo envía a la pantalla de una sola vez (unos 25 ms por I2C).
   void mostrar(int spo2, int bpm, bool hayPulso) {
+    dibujar(spo2, bpm, hayPulso, "");
+    _oled.display();                       // sin esto no se ve nada
+  }
+
+  // Lo mismo, pero por pedazos: cada llamada manda una franja vertical de las
+  // 16 (menos de 2 ms), de izquierda a derecha. Solo para la pantalla por I2C.
+  // "aviso" es un texto corto (3 letras) que sale entre las dos etiquetas.
+  void actualizar(int spo2, int bpm, bool hayPulso, const char *aviso = "") {
+    if (_franja == 0) dibujar(spo2, bpm, hayPulso, aviso);   // imagen nueva
+
+    const int x = _franja * FRANJA_ANCHO;                    // primera columna
+    const uint8_t zona[] = { 0x00,                           // 0x00 = siguen órdenes
+                             SSD1306_COLUMNADDR, (uint8_t)x, (uint8_t)(x + FRANJA_ANCHO - 1),
+                             SSD1306_PAGEADDR, 0, FILAS - 1 };
+    enviar(zona, sizeof(zona));
+
+    uint8_t datos[1 + FILAS * FRANJA_ANCHO] = { 0x40 };      // 0x40 = sigue imagen
+    for (int fila = 0; fila < FILAS; fila++) {
+      memcpy(datos + 1 + fila * FRANJA_ANCHO,
+             _oled.getBuffer() + fila * PANT_ANCHO + x, FRANJA_ANCHO);
+    }
+    enviar(datos, sizeof(datos));
+    _franja = (_franja + 1) % FRANJAS;
+  }
+
+ private:
+  static const int FRANJAS = 16;
+  static const int FRANJA_ANCHO = PANT_ANCHO / FRANJAS;      // 8 columnas
+  static const int FILAS = PANT_ALTO / 8;                    // cada byte son 8 puntos de alto
+
+  void enviar(const uint8_t *datos, int cuantos) {
+    Wire.beginTransmission(DIRECCION_PANTALLA);
+    Wire.write(datos, cuantos);
+    Wire.endTransmission();
+  }
+
+  // Dibuja en la memoria de la ESP32. Todavía no se ve en la pantalla.
+  void dibujar(int spo2, int bpm, bool hayPulso, const char *aviso) {
     _oled.clearDisplay();
     _oled.setTextColor(SSD1306_WHITE);
     _oled.setTextWrap(false);
@@ -113,14 +160,16 @@ class PantallaPulso {
     dibujarDato(0,             TEXTO_BPM,  bpm,  hayPulso);   // columna izquierda
     dibujarDato(COLUMNA_ANCHO, TEXTO_SPO2, spo2, hayPulso);   // columna derecha
 
-    _oled.display();                       // sin esto no se ve nada
+    _oled.setTextSize(ETIQUETA_TAM);                          // aviso, en el centro
+    _oled.setCursor((PANT_ANCHO - (int)strlen(aviso) * 6) / 2, ETIQUETA_Y);
+    _oled.print(aviso);
   }
 
- private:
   Adafruit_SSD1306 &_oled;
   float   _onda[PANT_ANCHO] = {};          // los últimos 128 puntos de la onda
   int     _pos    = 0;                     // dónde se guardará el próximo punto
   uint8_t _cuenta = 0;                     // cuenta para saltar muestras
+  int     _franja = 0;                     // qué franja de la imagen sigue
 
   // ---- La onda ----
   void dibujarOnda(bool hayPulso) {

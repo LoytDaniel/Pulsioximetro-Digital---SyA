@@ -1,10 +1,11 @@
 /*
-  PULSIOXÍMETRO CON ESP32 MINI - programa principal
-  -------------------------------------------------
+  PULSIOXÍMETRO CON ESP32-C3 SUPER MINI - programa principal
+  ----------------------------------------------------------
   Cada parte está en su archivo:
-     secuencia_leds.h   prende rojo / IR en orden, 400 veces por segundo
+     secuencia_leds.h   los 8 pasos: LEDs, S/H y demux, 400 vueltas por segundo
      ADS1115.h          lee el ADC externo por I2C
      procesamiento.h    de los voltajes a pulso y SpO2
+     pantalla_pulso.h   dibuja la onda y los números en la OLED
      simulador.h        un dedo inventado, para probar sin circuito
 
   Aquí solo se juntan: cada 10 ms se leen los 4 voltajes del ADC, se le pasan
@@ -20,21 +21,21 @@
 #include "secuencia_leds.h"
 #include "ADS1115.h"
 #include "procesamiento.h"
+#include "pantalla_pulso.h"
 #include "simulador.h"
 
 // ===================== LO QUE SE CAMBIA =====================
 const bool SIMULAR = true;               // true: dedo inventado. false: el ADC de verdad
-const int  CICLOS_POR_SEGUNDO = 400;     // secuencia completa de los LEDs
+const int  VUELTAS_POR_SEGUNDO = 400;    // vueltas completas a los 8 pasos
 const int  LECTURAS_POR_SEGUNDO = 100;   // veces por segundo que se lee el ADC
 
+// Pines (confirmar con el circuito):  LED rojo, LED IR, S/H, canal del demux, abrir demux
 #if CONFIG_IDF_TARGET_ESP32C3            // ESP32-C3 Super Mini
-const int PIN_BIT_IZQUIERDO = 5;
-const int PIN_BIT_DERECHO   = 4;
+const PinesSecuencia PINES = { 4, 5, 3, 1, 0 };
 const int PIN_SDA = 6;
 const int PIN_SCL = 7;
 #else                                    // ESP32 clásica: ahí 6 y 7 son de la memoria
-const int PIN_BIT_IZQUIERDO = 26;
-const int PIN_BIT_DERECHO   = 25;
+const PinesSecuencia PINES = { 25, 26, 27, 18, 19 };
 const int PIN_SDA = 21;
 const int PIN_SCL = 22;
 #endif
@@ -48,84 +49,99 @@ const int ADS_GANANCIA  = 1;             // posición en la tabla PGA: 1 = de -4
 const int ADS_VELOCIDAD = 7;             // posición en la tabla DR: 7 = 860 conversiones/s
 // ============================================================
 
-static_assert(CICLOS_POR_SEGUNDO % LECTURAS_POR_SEGUNDO == 0,
-              "CICLOS_POR_SEGUNDO tiene que ser múltiplo de LECTURAS_POR_SEGUNDO");
-static_assert(1000000 % (4 * CICLOS_POR_SEGUNDO) == 0,
-              "Cada estado tiene que durar un número entero de microsegundos");
-static_assert(LECTURAS_POR_SEGUNDO <= 150,
-              "A 860/s el ADS1115 tarda ~1.3 ms por entrada: 4 entradas no dan para más de ~150 veces/s");
+static_assert(RELOJ_HZ % (PASOS * VUELTAS_POR_SEGUNDO) == 0,
+              "Con esas VUELTAS_POR_SEGUNDO el paso no da exacto: usar por ejemplo 100, 200, 400 u 800");
+static_assert(1000 % LECTURAS_POR_SEGUNDO == 0 && LECTURAS_POR_SEGUNDO <= 100,
+              "Usar 50 o 100: leer las 4 entradas del ADS1115 tarda unos 5.5 ms");
 
-const uint32_t CICLOS_POR_LECTURA = CICLOS_POR_SEGUNDO / LECTURAS_POR_SEGUNDO;   // 4 ciclos = 10 ms
+const uint32_t MS_ENTRE_LECTURAS = 1000 / LECTURAS_POR_SEGUNDO;   // 10 ms
 
 ADS1115 ads(ADS_GANANCIA, 0x48);
 Procesador procesador;
 SimuladorDedo simulador;
 char modo = 'p';
 
+// Los dos 400000 son la velocidad del I2C mientras usa la pantalla y después. Si no se
+// ponen, la librería deja el I2C a 100000 y leer el ADC se vuelve más lento.
+Adafruit_SSD1306 oled(PANT_ANCHO, PANT_ALTO, &Wire, -1, 400000, 400000);
+PantallaPulso pantalla(oled);
+bool hayPantalla = false;
+
 float leerVoltios(Mux canal) {
   return ads.rawToVoltage(ads.read(ADS_VELOCIDAD, canal));
 }
 
-// Llena "l" con los cuatro voltajes.
-bool leerADC(Lectura &l) {
-  if (SIMULAR) {
-    l = simulador.siguiente();
-    return true;
-  }
+// Entrega los cuatro voltajes.
+Lectura leerADC() {
+  if (SIMULAR) return simulador.siguiente();
+  Lectura l;
   l.acRojo = leerVoltios(CANAL_AC_ROJO);
   l.acIr   = leerVoltios(CANAL_AC_IR);
   l.dcRojo = leerVoltios(CANAL_DC_ROJO);
   l.dcIr   = leerVoltios(CANAL_DC_IR);
-  return true;
+  return l;
 }
 
-void mostrar(bool latidoNuevo) {
+// La onda y los números en la OLED.
+void mostrarEnPantalla() {
+  if (!hayPantalla) return;                       // sin pantalla el programa sigue igual
+  const Resultado &r = procesador.resultado;
+  pantalla.agregarMuestra(-r.filtradoIr);         // con el menos, la onda sube en cada latido
+  pantalla.actualizar(lroundf(r.spo2), lroundf(r.bpm), r.valido, SIMULAR ? "SIM" : "");
+}
+
+// Lo que sale por el cable USB.
+void mostrarEnComputador(bool latidoNuevo) {
+  static bool antesValido = false;
   const Resultado &r = procesador.resultado;
   if (modo == 'p') {
     Serial.printf("rojo:%.4f,ir:%.4f\n", r.filtradoRojo, r.filtradoIr);
-  } else if (modo == 'e' && latidoNuevo) {
+  } else if (latidoNuevo) {
     Serial.printf("Pulso %.0f lpm | SpO2 %.1f %% | R %.3f | latidos %lu\n",
                   r.bpm, r.spo2, r.r, (unsigned long)r.latidos);
+  } else if (antesValido && !r.valido) {
+    Serial.println("Sin pulso");
   }
-  // Para la pantalla: r.valido, r.bpm y r.spo2. Si r.valido es false, no hay pulso.
+  antesValido = r.valido;
+}
+
+// ¿Contesta alguien en esa dirección del I2C?
+bool contesta(uint8_t direccion) {
+  Wire.beginTransmission(direccion);
+  return Wire.endTransmission() == 0;
 }
 
 void setup() {
   Serial.begin(115200);
 
-  if (!SIMULAR) {
-    Wire.begin(PIN_SDA, PIN_SCL);
-    Wire.setClock(400000);
-    Wire.beginTransmission(0x48);                 // ¿hay alguien en 0x48?
-    if (Wire.endTransmission() != 0) Serial.println("No encuentro el ADS1115 en 0x48");
-  }
+  Wire.begin(PIN_SDA, PIN_SCL);                   // los dos cables del ADC y la pantalla
+  Wire.setClock(400000);
+
+  // Los dos false: no hay pin de reinicio y el I2C ya se inició arriba.
+  hayPantalla = contesta(DIRECCION_PANTALLA) &&
+                oled.begin(SSD1306_SWITCHCAPVCC, DIRECCION_PANTALLA, false, false);
+  if (!hayPantalla) Serial.println("No encuentro la pantalla en 0x3C");
+  if (!SIMULAR && !contesta(0x48)) Serial.println("No encuentro el ADS1115 en 0x48");
 
   procesador.iniciar(LECTURAS_POR_SEGUNDO);
   simulador.iniciar(LECTURAS_POR_SEGUNDO);
 
-  iniciarSecuencia(PIN_BIT_IZQUIERDO, PIN_BIT_DERECHO, CICLOS_POR_SEGUNDO);   // desde aquí parpadean los LEDs
+  iniciarSecuencia(PINES, VUELTAS_POR_SEGUNDO);   // desde aquí parpadean los LEDs
 }
 
 void loop() {
-  static uint32_t ultimaLectura = 0;
-  static bool antesValido = false;
-  uint32_t ahora = ciclosCompletos();
+  static uint32_t ultimaLectura = millis();
+  uint32_t atraso = millis() - ultimaLectura;
 
-  // Cada 4 ciclos de la secuencia (10 ms) se hace una lectura.
-  if (ahora - ultimaLectura >= CICLOS_POR_LECTURA) {
-    // Si el loop se atrasó mucho (por ejemplo, por la pantalla), no intenta
-    // ponerse al día leyendo de golpe: sigue desde ahora.
-    if (ahora - ultimaLectura > 10 * CICLOS_POR_LECTURA) ultimaLectura = ahora;
-    else ultimaLectura += CICLOS_POR_LECTURA;
+  if (atraso >= MS_ENTRE_LECTURAS) {              // ya pasaron 10 ms
+    // Si el loop se atrasó mucho, no intenta ponerse al día leyendo de golpe:
+    // sigue desde ahora.
+    if (atraso > 10 * MS_ENTRE_LECTURAS) ultimaLectura = millis();
+    else ultimaLectura += MS_ENTRE_LECTURAS;
 
-    Lectura l;
-    if (leerADC(l)) {
-      bool nuevo = procesador.agregar(l);
-      mostrar(nuevo);
-      bool valido = procesador.resultado.valido;
-      if (modo == 'e' && antesValido && !valido) Serial.println("Sin pulso");
-      antesValido = valido;
-    }
+    bool latidoNuevo = procesador.agregar(leerADC());       // medir y calcular
+    mostrarEnComputador(latidoNuevo);                       // al USB
+    mostrarEnPantalla();                                    // a la OLED
   }
 
   if (Serial.available()) {
