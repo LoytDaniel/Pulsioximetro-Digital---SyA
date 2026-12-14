@@ -3,8 +3,8 @@
   ----------------------------------------------------------
   Entrega lo mismo que entregaría el ADC: rojo e IR completos, o sea el nivel de
   luz (DC) con el latido (AC) encima.
-  Se le puede cambiar el pulso (bpm) y la razón R. Con R = 0.5 el SpO2
-  esperado es 110 - 25 x 0.5 = 97.5 %.
+  Se le puede cambiar el pulso (bpm) y la razón R. Con R = 0.8 el SpO2
+  esperado es 110 - 25 x 0.8 = 90 %.
   Trae una deriva lenta (0.2 Hz) y ruido, como una señal de verdad.
 */
 #pragma once
@@ -14,7 +14,7 @@
 
 struct SimuladorDedo {
   float bpm = 75;
-  float R = 0.5f;
+  float R = 0.8f;
   bool  dedo = true;
   float ruido = 0.001f;      // V
   float deriva = 0.01f;      // V

@@ -81,6 +81,18 @@ void ARDUINO_ISR_ATTR pasarAlSiguientePaso() {
   apagarPines(pinAbrir & bajo);
 }
 
+// true: corren los 8 pasos desde el primero. false: LEDs apagados y demux abierto.
+void controlarSecuencia(bool encendido) {
+  if (encendido) {
+    pasoActual = 0;
+    timerStart(relojSecuencia);
+  } else {
+    timerStop(relojSecuencia);
+    prenderPines(pinAbrir);
+    apagarPines(pinesLeds | pinMuestrear | pinCanal);
+  }
+}
+
 void iniciarSecuencia(const PinesSecuencia &p, int vueltasPorSegundo) {
   uint32_t rojo = 1UL << p.ledRojo;                // de número de pin a máscara
   uint32_t ir   = 1UL << p.ledIr;
@@ -109,4 +121,5 @@ void iniciarSecuencia(const PinesSecuencia &p, int vueltasPorSegundo) {
   relojSecuencia = timerBegin(RELOJ_HZ);
   timerAttachInterrupt(relojSecuencia, &pasarAlSiguientePaso);
   timerAlarm(relojSecuencia, RELOJ_HZ / (PASOS * vueltasPorSegundo), true, 0);   // repetir siempre
+  controlarSecuencia(false);                       // queda quieta hasta que se prenda
 }

@@ -31,13 +31,15 @@ const int  LECTURAS_POR_SEGUNDO = 100;   // veces por segundo que se lee el ADC
 
 // Pines (confirmar con el circuito):  LED rojo, LED IR, S/H, canal del demux, abrir demux
 #if CONFIG_IDF_TARGET_ESP32C3            // ESP32-C3 Super Mini
-const PinesSecuencia PINES = { 4, 5, 3, 1, 0 };
+const PinesSecuencia PINES = { 4, 2, 3, 1, 0 };
 const int PIN_SDA = 6;
 const int PIN_SCL = 7;
+const int PIN_BOTON = 10;                // botón de prender y apagar: del pin a tierra
 #else                                    // ESP32 clásica: ahí 6 y 7 son de la memoria
 const PinesSecuencia PINES = { 25, 26, 27, 18, 19 };
 const int PIN_SDA = 21;
 const int PIN_SCL = 22;
+const int PIN_BOTON = 32;
 #endif
 
 // Qué señal va en cada entrada del ADS1115 (confirmar con el circuito).
@@ -66,6 +68,7 @@ char modo = 'p';
 Adafruit_SSD1306 oled(PANT_ANCHO, PANT_ALTO, &Wire, -1, 400000, 400000);
 PantallaPulso pantalla(oled);
 bool hayPantalla = false;
+bool encendido = false;                  // arranca apagado: se prende con el botón
 
 // Mide una entrada. El promedio baja el ruido, porque el latido es muy pequeño.
 float leerVoltios(Mux canal) {
@@ -114,8 +117,35 @@ bool contesta(uint8_t direccion) {
   return Wire.endTransmission() == 0;
 }
 
+// Lee el botón. Devuelve true si el sistema debe estar prendido: cada vez que se
+// oprime, cambia. Solo cuenta si se queda quieto 30 ms, porque al oprimirlo rebota.
+bool leerBoton() {
+  static bool prendido = false, oprimido = false, anterior = false;
+  static uint32_t desde = 0;
+  bool ahora = digitalRead(PIN_BOTON) == LOW;     // oprimido = el pin queda a tierra
+  if (ahora != anterior) {
+    anterior = ahora;
+    desde = millis();
+  }
+  if (ahora != oprimido && millis() - desde >= 30) {
+    oprimido = ahora;
+    if (oprimido) prendido = !prendido;           // al oprimir, no al soltar
+  }
+  return prendido;
+}
+
+// Prende (true) o apaga (false) los LEDs, la medida y la pantalla.
+void cambiarEstado(bool prender) {
+  encendido = prender;
+  if (encendido) procesador.iniciar(LECTURAS_POR_SEGUNDO);   // empieza de cero
+  controlarSecuencia(encendido);
+  if (hayPantalla) oled.ssd1306_command(encendido ? SSD1306_DISPLAYON : SSD1306_DISPLAYOFF);
+  Serial.println(encendido ? "ENCENDIDO" : "APAGADO");
+}
+
 void setup() {
   Serial.begin(115200);
+  pinMode(PIN_BOTON, INPUT_PULLUP);
 
   Wire.begin(PIN_SDA, PIN_SCL);                   // los dos cables del ADC y la pantalla
   Wire.setClock(400000);
@@ -123,20 +153,24 @@ void setup() {
   // Los dos false: no hay pin de reinicio y el I2C ya se inició arriba.
   hayPantalla = contesta(DIRECCION_PANTALLA) &&
                 oled.begin(SSD1306_SWITCHCAPVCC, DIRECCION_PANTALLA, false, false);
-  if (!hayPantalla) Serial.println("No encuentro la pantalla en 0x3C");
+  if (hayPantalla) oled.ssd1306_command(SSD1306_DISPLAYOFF);   // apagada hasta oprimir el botón
+  else Serial.println("No encuentro la pantalla en 0x3C");
   if (!SIMULAR && !contesta(0x48)) Serial.println("No encuentro el ADS1115 en 0x48");
 
   procesador.iniciar(LECTURAS_POR_SEGUNDO);
   simulador.iniciar(LECTURAS_POR_SEGUNDO);
 
-  iniciarSecuencia(PINES, VUELTAS_POR_SEGUNDO);   // desde aquí parpadean los LEDs
+  iniciarSecuencia(PINES, VUELTAS_POR_SEGUNDO);   // los LEDs parpadean al oprimir el botón
 }
 
 void loop() {
+  bool boton = leerBoton();                       // true = prendido, false = apagado
+  if (boton != encendido) cambiarEstado(boton);
+
   static uint32_t ultimaLectura = millis();
   uint32_t atraso = millis() - ultimaLectura;
 
-  if (atraso >= MS_ENTRE_LECTURAS) {              // ya pasaron 10 ms
+  if (encendido && atraso >= MS_ENTRE_LECTURAS) {   // prendido y ya pasaron 10 ms
     // Si el loop se atrasó mucho, no intenta ponerse al día leyendo de golpe:
     // sigue desde ahora.
     if (atraso > 10 * MS_ENTRE_LECTURAS) ultimaLectura = millis();
