@@ -11,6 +11,16 @@
   Aquí solo se juntan: cada 10 ms se leen los 2 voltajes del ADC, se le pasan
   al procesamiento y se muestra el resultado.
 
+  EL BOTÓN, como en un pulsioxímetro de farmacia:
+     1. Se oprime: prenden los LEDs y la pantalla, y empieza una medida de 60 s.
+        En la pantalla se ven la onda, los números y los segundos que faltan.
+     2. A los 60 s se apagan los LEDs y queda en la pantalla el RESULTADO: el
+        promedio de pulso y SpO2 de los latidos buenos (sin los primeros 10 s,
+        mientras los filtros se acomodan).
+     3. El resultado se queda 30 s y la pantalla se apaga sola.
+  Oprimirlo durante la medida la cancela. Oprimirlo con el resultado en
+  pantalla empieza otra medida.
+
   Con SIMULAR = true no hay que conectar nada. Cuando esté el circuito, false.
 
   QUÉ ABRIR: Serial Plotter o Monitor Serie a 115200 baudios. Escribir:
@@ -25,9 +35,12 @@
 #include "simulador.h"
 
 // ===================== LO QUE SE CAMBIA =====================
-const bool SIMULAR = true;               // true: dedo inventado. false: el ADC de verdad
+const bool SIMULAR = false;               // true: dedo inventado. false: el ADC de verdad
 const int  VUELTAS_POR_SEGUNDO = 400;    // vueltas completas a los 8 pasos
 const int  LECTURAS_POR_SEGUNDO = 100;   // veces por segundo que se lee el ADC
+const int  SEGUNDOS_MEDIDA = 60;         // lo que dura una medida desde que se oprime
+const int  SEGUNDOS_DESCARTE = 10;       // primeros segundos que no entran al promedio
+const int  SEGUNDOS_RESULTADO = 30;      // tiempo que se ve el resultado antes de apagar
 
 // Pines (confirmar con el circuito):  LED rojo, LED IR, S/H, canal del demux, abrir demux
 #if CONFIG_IDF_TARGET_ESP32C3            // ESP32-C3 Super Mini
@@ -55,6 +68,8 @@ static_assert(RELOJ_HZ % (PASOS * VUELTAS_POR_SEGUNDO) == 0,
               "Con esas VUELTAS_POR_SEGUNDO el paso no da exacto: usar por ejemplo 100, 200, 400 u 800");
 static_assert(1000 % LECTURAS_POR_SEGUNDO == 0 && LECTURAS_POR_SEGUNDO <= 100,
               "Usar 50 o 100: las 4 medidas del ADS1115 tardan unos 5.5 ms");
+static_assert(SEGUNDOS_DESCARTE < SEGUNDOS_MEDIDA,
+              "El descarte tiene que ser más corto que la medida");
 
 const uint32_t MS_ENTRE_LECTURAS = 1000 / LECTURAS_POR_SEGUNDO;   // 10 ms
 
@@ -68,7 +83,15 @@ char modo = 'p';
 Adafruit_SSD1306 oled(PANT_ANCHO, PANT_ALTO, &Wire, -1, 400000, 400000);
 PantallaPulso pantalla(oled);
 bool hayPantalla = false;
-bool encendido = false;                  // arranca apagado: se prende con el botón
+
+// En qué va el aparato. Arranca APAGADO: todo empieza con el botón.
+enum Estado { APAGADO, MIDIENDO, RESULTADO };
+Estado estado = APAGADO;
+uint32_t inicioEstado = 0;               // millis() cuando empezó el estado actual
+
+// Para el promedio final: se suma el pulso y la SpO2 de cada latido bueno.
+float sumaBpm = 0, sumaSpo2 = 0;
+int   latidosSumados = 0;
 
 // Mide una entrada. El promedio baja el ruido, porque el latido es muy pequeño.
 float leerVoltios(Mux canal) {
@@ -88,12 +111,38 @@ Lectura leerADC() {
   return l;
 }
 
-// La onda y los números en la OLED.
+// Segundos que lleva el estado actual.
+uint32_t segundosEnEstado() {
+  return (millis() - inicioEstado) / 1000;
+}
+
+// La onda y los números en la OLED, y en el centro los segundos que faltan.
 void mostrarEnPantalla() {
   if (!hayPantalla) return;                       // sin pantalla el programa sigue igual
   const Resultado &r = procesador.resultado;
+  char faltan[5];
+  snprintf(faltan, sizeof(faltan), "%lus", (unsigned long)(SEGUNDOS_MEDIDA - segundosEnEstado()));
   pantalla.agregarMuestra(-r.filtradoIr);         // con el menos, la onda sube en cada latido
-  pantalla.actualizar(lroundf(r.spo2), lroundf(r.bpm), r.valido, SIMULAR ? "SIM" : "");
+  pantalla.actualizar(lroundf(r.spo2), lroundf(r.bpm), r.valido, faltan);
+}
+
+// Pantalla final: los mismos números, pero arriba dice RESULTADO en vez de la onda.
+void mostrarResultadoFinal(bool hayDato, float bpm, float spo2) {
+  if (!hayPantalla) return;
+  pantalla.mostrar(lroundf(spo2), lroundf(bpm), hayDato);   // números abajo
+  oled.fillRect(0, 0, PANT_ANCHO, ONDA_ALTO, SSD1306_BLACK); // borra la onda
+  oled.setTextSize(1);
+  oled.setCursor(0, 4);
+  oled.print(hayDato ? "RESULTADO" : "SIN MEDIDA");
+  if (!hayDato) {
+    oled.setCursor(0, 15);
+    oled.print("Revisar el dedo");
+  }
+  if (SIMULAR) {                                  // para no confundirlo con una de verdad
+    oled.setCursor(PANT_ANCHO - 18, 4);
+    oled.print("SIM");
+  }
+  oled.display();
 }
 
 // Lo que sale por el cable USB.
@@ -117,10 +166,10 @@ bool contesta(uint8_t direccion) {
   return Wire.endTransmission() == 0;
 }
 
-// Lee el botón. Devuelve true si el sistema debe estar prendido: cada vez que se
-// oprime, cambia. Solo cuenta si se queda quieto 30 ms, porque al oprimirlo rebota.
-bool leerBoton() {
-  static bool prendido = false, oprimido = false, anterior = false;
+// Lee el botón. Devuelve true solo en el momento en que se oprime (una vez por
+// toque). Solo cuenta si se queda quieto 30 ms, porque al oprimirlo rebota.
+bool botonOprimido() {
+  static bool oprimido = false, anterior = false;
   static uint32_t desde = 0;
   bool ahora = digitalRead(PIN_BOTON) == LOW;     // oprimido = el pin queda a tierra
   if (ahora != anterior) {
@@ -129,18 +178,57 @@ bool leerBoton() {
   }
   if (ahora != oprimido && millis() - desde >= 30) {
     oprimido = ahora;
-    if (oprimido) prendido = !prendido;           // al oprimir, no al soltar
+    return oprimido;                              // al oprimir, no al soltar
   }
-  return prendido;
+  return false;
 }
 
-// Prende (true) o apaga (false) los LEDs, la medida y la pantalla.
-void cambiarEstado(bool prender) {
-  encendido = prender;
-  if (encendido) procesador.iniciar(LECTURAS_POR_SEGUNDO);   // empieza de cero
-  controlarSecuencia(encendido);
-  if (hayPantalla) oled.ssd1306_command(encendido ? SSD1306_DISPLAYON : SSD1306_DISPLAYOFF);
-  Serial.println(encendido ? "ENCENDIDO" : "APAGADO");
+// Empieza una medida: todo de cero, LEDs y pantalla prendidos.
+void empezarMedida() {
+  estado = MIDIENDO;
+  inicioEstado = millis();
+  sumaBpm = sumaSpo2 = 0;
+  latidosSumados = 0;
+  procesador.iniciar(LECTURAS_POR_SEGUNDO);
+  if (SIMULAR) simulador.iniciar(LECTURAS_POR_SEGUNDO);
+  controlarSecuencia(true);
+  if (hayPantalla) oled.ssd1306_command(SSD1306_DISPLAYON);
+  Serial.printf("MIDIENDO (%d s)\n", SEGUNDOS_MEDIDA);
+}
+
+// Se acabó el tiempo: apaga los LEDs y deja el promedio en la pantalla.
+void terminarMedida() {
+  controlarSecuencia(false);
+  estado = RESULTADO;
+  inicioEstado = millis();
+  bool hayDato = latidosSumados > 0;
+  float bpm  = hayDato ? sumaBpm  / latidosSumados : 0;
+  float spo2 = hayDato ? sumaSpo2 / latidosSumados : 0;
+  mostrarResultadoFinal(hayDato, bpm, spo2);
+  if (hayDato) {
+    Serial.printf("RESULTADO: pulso %.0f lpm | SpO2 %.1f %% | %d latidos promediados\n",
+                  bpm, spo2, latidosSumados);
+  } else {
+    Serial.println("RESULTADO: sin medida (no se encontró pulso)");
+  }
+}
+
+// Apaga todo: LEDs y pantalla.
+void apagar() {
+  controlarSecuencia(false);
+  estado = APAGADO;
+  if (hayPantalla) oled.ssd1306_command(SSD1306_DISPLAYOFF);
+  Serial.println("APAGADO");
+}
+
+// Guarda el latido para el promedio final, si ya pasó el descarte y es bueno.
+void sumarAlPromedio(bool latidoNuevo) {
+  const Resultado &r = procesador.resultado;
+  if (latidoNuevo && r.valido && segundosEnEstado() >= SEGUNDOS_DESCARTE) {
+    sumaBpm  += r.bpm;
+    sumaSpo2 += r.spo2;
+    latidosSumados++;
+  }
 }
 
 void setup() {
@@ -164,19 +252,27 @@ void setup() {
 }
 
 void loop() {
-  bool boton = leerBoton();                       // true = prendido, false = apagado
-  if (boton != encendido) cambiarEstado(boton);
+  // El botón: apagado o con resultado -> medir. Midiendo -> cancelar.
+  if (botonOprimido()) {
+    if (estado == MIDIENDO) apagar();
+    else empezarMedida();
+  }
+
+  // Los tiempos: a los 60 s el resultado, y 30 s después se apaga la pantalla.
+  if (estado == MIDIENDO && segundosEnEstado() >= SEGUNDOS_MEDIDA) terminarMedida();
+  if (estado == RESULTADO && segundosEnEstado() >= SEGUNDOS_RESULTADO) apagar();
 
   static uint32_t ultimaLectura = millis();
   uint32_t atraso = millis() - ultimaLectura;
 
-  if (encendido && atraso >= MS_ENTRE_LECTURAS) {   // prendido y ya pasaron 10 ms
+  if (estado == MIDIENDO && atraso >= MS_ENTRE_LECTURAS) {   // midiendo y ya pasaron 10 ms
     // Si el loop se atrasó mucho, no intenta ponerse al día leyendo de golpe:
     // sigue desde ahora.
     if (atraso > 10 * MS_ENTRE_LECTURAS) ultimaLectura = millis();
     else ultimaLectura += MS_ENTRE_LECTURAS;
 
     bool latidoNuevo = procesador.agregar(leerADC());       // medir y calcular
+    sumarAlPromedio(latidoNuevo);                           // para el resultado final
     mostrarEnComputador(latidoNuevo);                       // al USB
     mostrarEnPantalla();                                    // a la OLED
   }

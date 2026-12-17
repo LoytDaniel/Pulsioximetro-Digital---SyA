@@ -45,9 +45,9 @@ Los pines son una propuesta: se cambian en `PINES`, al principio del `.ino`. La 
 | GPIO0 | entrada INH (E) del 74HC4052 | 1 = todo abierto, 0 = conectado |
 | GPIO6 | SDA del ADS1115 y de la OLED | datos I2C |
 | GPIO7 | SCL del ADS1115 y de la OLED | reloj I2C |
-| GPIO10 | botón de prender y apagar, entre el pin y tierra | 0 = oprimido |
+| GPIO10 | botón para empezar una medida, entre el pin y tierra | 0 = oprimido |
 
-- El programa arranca apagado. Al oprimir el botón empieza a medir, y al oprimirlo otra vez se apagan los LEDs y la pantalla.
+- El programa arranca apagado y funciona como un pulsioxímetro de farmacia. Al oprimir el botón empieza una medida de 60 s (en la pantalla se ven los segundos que faltan). Al terminar se apagan los LEDs y queda el RESULTADO: el promedio del pulso y la SpO₂ de los latidos buenos, sin los primeros 10 s. A los 30 s la pantalla se apaga sola. Oprimir el botón durante la medida la cancela. Los tiempos se cambian en `SEGUNDOS_MEDIDA`, `SEGUNDOS_DESCARTE` y `SEGUNDOS_RESULTADO`, al principio del `.ino`.
 - La entrada B del 74HC4052 va a tierra, porque solo se usan los canales 0 (rojo) y 1 (IR).
 - Mientras la ESP32 arranca, los pines quedan sueltos. Conviene una resistencia de 10 kΩ a tierra en el S/H, y una de 10 kΩ a 3.3 V en INH.
 - El 74HC4066 y el 74HC4052 tienen que ir a 3.3 V. Con 5 V puede que no reconozcan el 1 de 3.3 V de la ESP32.
@@ -114,8 +114,8 @@ Mandar una imagen completa por I2C ocupa los cables unos 25 ms, pero el ADC se l
 
 | Prueba | Qué hacer | Qué se debe ver |
 |---|---|---|
-| Sin circuito | `SIMULAR = true`, subir y oprimir el botón | En el Serial Plotter (115200), la onda del pulso. Con `e`, unos 75 lpm y 90 % (en el simulador R = 0.8). Con `d` se quita el dedo |
-| Pantalla | Conectar la OLED a 6 y 7 y oprimir el botón | La onda, los números y el aviso "SIM" |
+| Sin circuito | `SIMULAR = true`, subir y oprimir el botón | En el Serial Plotter (115200), la onda del pulso. Con `e`, unos 75 lpm y 90 % (en el simulador R = 0.8). Con `d` se quita el dedo. A los 60 s, la línea `RESULTADO` |
+| Pantalla | Conectar la OLED a 6 y 7 y oprimir el botón | La onda, los números y los segundos que faltan. A los 60 s, RESULTADO con "SIM" y los LEDs apagados |
 | Solo ADC y pantalla | Abrir `prueba_pantalla_ads1115` y subirlo | El voltaje de A0, en la onda y en el monitor |
 | Secuencia | Osciloscopio en GPIO4 y GPIO2, y oprimir el botón | Pulsos de 625 µs cada 2.5 ms, nunca los dos a la vez |
 | Secuencia a simple vista | `VUELTAS_POR_SEGUNDO = 1` | Cada paso dura 1/8 de segundo. Solo si la corriente de los LEDs es segura de forma continua (unos 20 mA) |
@@ -123,7 +123,7 @@ Mandar una imagen completa por I2C ocupa los cables unos 25 ms, pero el ADC se l
 
 ## Cómo calibrar con el oxímetro comercial
 
-1. Poner `SIMULAR = false`, subir el programa, oprimir el botón y escribir `e` en el monitor (115200).
+1. Poner `SIMULAR = false`, subir el programa, oprimir el botón y escribir `e` en el monitor (115200). Cada medida dura 60 s: oprimir otra vez para seguir anotando, o subir `SEGUNDOS_MEDIDA` mientras se calibra.
 2. Poner el oxímetro comercial en un dedo y el prototipo en otro de la misma mano. Quedarse quieto hasta que los dos se estabilicen.
 3. Anotar unas 10 veces la R del prototipo y la SpO₂ del comercial, y sacar el promedio de cada una.
 4. Calcular `SPO2_A = SpO₂ comercial + 25 × R` y cambiarlo en `procesamiento.h`. Ejemplo: con 98 % y R = 0.56, A = 98 + 14 = 112.
