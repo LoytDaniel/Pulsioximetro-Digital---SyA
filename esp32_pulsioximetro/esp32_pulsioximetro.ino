@@ -17,7 +17,7 @@
      2. A los 60 s se apagan los LEDs y queda en la pantalla el RESULTADO: el
         promedio de pulso y SpO2 de los latidos buenos (sin los primeros 10 s,
         mientras los filtros se acomodan).
-     3. El resultado se queda 30 s y la pantalla se apaga sola.
+     3. El resultado se queda 10 s y la pantalla se apaga sola.
   Oprimirlo durante la medida la cancela. Oprimirlo con el resultado en
   pantalla empieza otra medida.
 
@@ -40,7 +40,7 @@ const int  VUELTAS_POR_SEGUNDO = 400;    // vueltas completas a los 8 pasos
 const int  LECTURAS_POR_SEGUNDO = 100;   // veces por segundo que se lee el ADC
 const int  SEGUNDOS_MEDIDA = 60;         // lo que dura una medida desde que se oprime
 const int  SEGUNDOS_DESCARTE = 10;       // primeros segundos que no entran al promedio
-const int  SEGUNDOS_RESULTADO = 30;      // tiempo que se ve el resultado antes de apagar
+const int  SEGUNDOS_RESULTADO = 10;      // tiempo que se ve el resultado antes de apagar
 
 // Pines (confirmar con el circuito):  LED rojo, LED IR, S/H, canal del demux, abrir demux
 #if CONFIG_IDF_TARGET_ESP32C3            // ESP32-C3 Super Mini
@@ -258,7 +258,7 @@ void loop() {
     else empezarMedida();
   }
 
-  // Los tiempos: a los 60 s el resultado, y 30 s después se apaga la pantalla.
+  // Los tiempos: a los 60 s el resultado, y 10 s después se apaga la pantalla.
   if (estado == MIDIENDO && segundosEnEstado() >= SEGUNDOS_MEDIDA) terminarMedida();
   if (estado == RESULTADO && segundosEnEstado() >= SEGUNDOS_RESULTADO) apagar();
 

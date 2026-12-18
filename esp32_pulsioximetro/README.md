@@ -47,7 +47,7 @@ Los pines son una propuesta: se cambian en `PINES`, al principio del `.ino`. La 
 | GPIO7 | SCL del ADS1115 y de la OLED | reloj I2C |
 | GPIO10 | botón para empezar una medida, entre el pin y tierra | 0 = oprimido |
 
-- El programa arranca apagado y funciona como un pulsioxímetro de farmacia. Al oprimir el botón empieza una medida de 60 s (en la pantalla se ven los segundos que faltan). Al terminar se apagan los LEDs y queda el RESULTADO: el promedio del pulso y la SpO₂ de los latidos buenos, sin los primeros 10 s. A los 30 s la pantalla se apaga sola. Oprimir el botón durante la medida la cancela. Los tiempos se cambian en `SEGUNDOS_MEDIDA`, `SEGUNDOS_DESCARTE` y `SEGUNDOS_RESULTADO`, al principio del `.ino`.
+- El programa arranca apagado y funciona como un pulsioxímetro de farmacia. Al oprimir el botón empieza una medida de 60 s (en la pantalla se ven los segundos que faltan). Al terminar se apagan los LEDs y queda el RESULTADO: el promedio del pulso y la SpO₂ de los latidos buenos, sin los primeros 10 s. A los 10 s la pantalla se apaga sola. Oprimir el botón durante la medida la cancela. Los tiempos se cambian en `SEGUNDOS_MEDIDA`, `SEGUNDOS_DESCARTE` y `SEGUNDOS_RESULTADO`, al principio del `.ino`.
 - La entrada B del 74HC4052 va a tierra, porque solo se usan los canales 0 (rojo) y 1 (IR).
 - Mientras la ESP32 arranca, los pines quedan sueltos. Conviene una resistencia de 10 kΩ a tierra en el S/H, y una de 10 kΩ a 3.3 V en INH.
 - El 74HC4066 y el 74HC4052 tienen que ir a 3.3 V. Con 5 V puede que no reconozcan el 1 de 3.3 V de la ESP32.
